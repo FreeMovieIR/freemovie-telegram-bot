@@ -1001,35 +1001,64 @@ function renderMiniAppHtml(cfg) {
     <div class="footer">@${escapeHtml(cfg.botUsername)} • FreeMovieIR</div>
   </div>
   <script>
-    const tg = window.Telegram && window.Telegram.WebApp;
-    if (tg) {
-      tg.ready();
-      tg.expand();
-      const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+    function resolveTelegramUser() {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg) {
+        try { tg.ready(); tg.expand(); } catch (_) {}
+        if (tg.initDataUnsafe && tg.initDataUnsafe.user) return tg.initDataUnsafe.user;
+      }
+      try {
+        const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+        const webAppData = hashParams.get('tgWebAppData');
+        if (webAppData) {
+          const dataParams = new URLSearchParams(webAppData);
+          const rawUser = dataParams.get('user');
+          if (rawUser) return JSON.parse(rawUser);
+        }
+      } catch (_) {}
+      try {
+        const qs = new URLSearchParams(window.location.search);
+        if (qs.get('tg_name') || qs.get('tg_username')) {
+          return {
+            first_name: qs.get('tg_name') || '',
+            username: qs.get('tg_username') || '',
+            photo_url: qs.get('tg_photo') || '',
+          };
+        }
+      } catch (_) {}
+      try {
+        const saved = JSON.parse(localStorage.getItem('fm_tg_user') || 'null');
+        if (saved) return saved;
+      } catch (_) {}
+      return null;
+    }
+
+    const user = resolveTelegramUser();
+    if (user) {
+      try { localStorage.setItem('fm_tg_user', JSON.stringify(user)); } catch (_) {}
+      const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ') || (user.username ? '@' + user.username : 'کاربر تلگرام');
+      document.getElementById('userName').textContent = fullName;
+      document.getElementById('userStatus').textContent = user.username ? 'وارد شده • @' + user.username : 'وارد شده با حساب تلگرام';
+      const avatar = document.getElementById('avatar');
+      if (user.photo_url) {
+        avatar.innerHTML = '<img src="' + user.photo_url + '" alt="avatar" />';
+      } else {
+        avatar.textContent = fullName.charAt(0).toUpperCase();
+      }
+    }
+
+    document.getElementById('openSiteBtn').addEventListener('click', function (e) {
+      e.preventDefault();
+      const params = new URLSearchParams();
       if (user) {
         const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ') || 'کاربر تلگرام';
-        document.getElementById('userName').textContent = fullName;
-        document.getElementById('userStatus').textContent = user.username ? 'وارد شده • @' + user.username : 'وارد شده با حساب تلگرام';
-        const avatar = document.getElementById('avatar');
-        if (user.photo_url) {
-          avatar.innerHTML = '<img src="' + user.photo_url + '" alt="avatar" />';
-        } else {
-          avatar.textContent = (user.first_name || 'F').charAt(0).toUpperCase();
-        }
+        params.set('tg_name', fullName);
+        if (user.username) params.set('tg_username', user.username);
+        if (user.photo_url) params.set('tg_photo', user.photo_url);
       }
-      document.getElementById('openSiteBtn').addEventListener('click', function (e) {
-        e.preventDefault();
-        const params = new URLSearchParams();
-        if (user) {
-          const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ') || 'کاربر تلگرام';
-          params.set('tg_name', fullName);
-          if (user.username) params.set('tg_username', user.username);
-          if (user.photo_url) params.set('tg_photo', user.photo_url);
-        }
-        const target = '${cfg.siteUrl}/' + (params.toString() ? '?' + params.toString() : '');
-        window.location.href = target;
-      });
-    }
+      const target = '${cfg.siteUrl}/' + (params.toString() ? '?' + params.toString() : '');
+      window.location.href = target;
+    });
   </script>
 </body>
 </html>`;
