@@ -296,6 +296,7 @@ function getMainMenuContent(cfg) {
     `یکی از گزینه‌های زیر رو انتخاب کن 👇`;
 
   const buttons = [
+    [{ text: '✨ مینی اپ فیری مووی', web_app: { url: `${cfg.workerUrl}/app` } }],
     [
       { text: '🎬 جستجوی فیلم و سریال', switch_inline_query_current_chat: '' },
       { text: '🔥 ترندهای امروز', callback_data: 'trending_menu' },
@@ -846,10 +847,162 @@ async function handleCallbackQuery(cfg, callbackQuery) {
   await answerCallback(cfg, callbackQuery.id);
 }
 
+function renderMiniAppHtml(cfg) {
+  return `<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>فیری مووی | مینی اپ</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --card: rgba(255, 255, 255, 0.06);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #f3f6fc;
+      --muted: #9aa4b8;
+      --accent: #e50914;
+      --accent2: #10b981;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Vazirmatn", "Segoe UI", sans-serif; }
+    body {
+      background: radial-gradient(circle at top right, rgba(229, 9, 20, 0.22), transparent 45%),
+                  radial-gradient(circle at bottom left, rgba(16, 185, 129, 0.14), transparent 45%),
+                  var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .container { max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+      backdrop-filter: blur(14px);
+    }
+    .profile { display: flex; align-items: center; gap: 12px; }
+    .avatar {
+      width: 48px; height: 48px; border-radius: 50%;
+      background: linear-gradient(135deg, #e50914, #ff6b6b);
+      display: grid; place-items: center; font-weight: 700; font-size: 18px;
+      overflow: hidden; flex-shrink: 0;
+    }
+    .avatar img { width: 100%; height: 100%; object-fit: cover; }
+    .profile-meta { flex: 1; min-width: 0; }
+    .name { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .status { font-size: 12px; color: var(--accent2); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+    .hero-btn {
+      width: 100%; border: none; border-radius: 14px; padding: 14px 16px;
+      background: linear-gradient(135deg, #e50914, #ff4d4d);
+      color: #fff; font-size: 15px; font-weight: 700; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      box-shadow: 0 8px 24px rgba(229, 9, 20, 0.35);
+      text-decoration: none;
+    }
+    .section-title { font-size: 13px; color: var(--muted); margin-bottom: 10px; font-weight: 600; }
+    .apps { display: flex; flex-direction: column; gap: 10px; }
+    .app-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px; border-radius: 14px; background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.08); text-decoration: none; color: var(--text);
+    }
+    .app-info { display: flex; align-items: center; gap: 10px; }
+    .app-icon { font-size: 22px; }
+    .app-title { font-size: 14px; font-weight: 600; }
+    .app-sub { font-size: 11px; color: var(--muted); }
+    .badge { font-size: 11px; background: rgba(16,185,129,0.18); color: #6ee7b7; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+    .footer { text-align: center; font-size: 11px; color: var(--muted); padding: 6px 0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card profile">
+      <div class="avatar" id="avatar">FM</div>
+      <div class="profile-meta">
+        <div class="name" id="userName">کاربر فیری مووی</div>
+        <div class="status"><span class="dot"></span><span id="userStatus">وارد شده از طریق تلگرام</span></div>
+      </div>
+    </div>
+
+    <div class="card" style="text-align:center;">
+      <div style="font-size:18px;font-weight:800;margin-bottom:6px;">🎬 فیری مووی</div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:14px;">دسترسی سریع به آرشیو فیلم و سریال، لینک‌های مستقیم و اپلیکیشن‌های رسمی</div>
+      <a class="hero-btn" id="openSiteBtn" href="${cfg.siteUrl}">
+        🌐 ورود به سایت فیری مووی
+      </a>
+    </div>
+
+    <div class="card">
+      <div class="section-title">📱 دانلود اپلیکیشن‌های رسمی</div>
+      <div class="apps">
+        <a class="app-row" href="${APPS.android.releasesUrl}" target="_blank">
+          <div class="app-info">
+            <span class="app-icon">📱</span>
+            <div><div class="app-title">اپلیکیشن اندروید</div><div class="app-sub">موبایل و تبلت</div></div>
+          </div>
+          <span class="badge">دانلود</span>
+        </a>
+        <a class="app-row" href="${APPS.tv.releasesUrl}" target="_blank">
+          <div class="app-info">
+            <span class="app-icon">📺</span>
+            <div><div class="app-title">اپلیکیشن اندروید تی‌وی</div><div class="app-sub">تلویزیون هوشمند و باکس</div></div>
+          </div>
+          <span class="badge">دانلود</span>
+        </a>
+        <a class="app-row" href="${APPS.remote.releasesUrl}" target="_blank">
+          <div class="app-info">
+            <span class="app-icon">🎮</span>
+            <div><div class="app-title">اپلیکیشن ریموت کنترل</div><div class="app-sub">کنترل تی‌وی با گوشی</div></div>
+          </div>
+          <span class="badge">دانلود</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="footer">@${escapeHtml(cfg.botUsername)} • FreeMovieIR</div>
+  </div>
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+      if (user) {
+        const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ') || 'کاربر تلگرام';
+        document.getElementById('userName').textContent = fullName;
+        document.getElementById('userStatus').textContent = user.username ? 'وارد شده • @' + user.username : 'وارد شده با حساب تلگرام';
+        const avatar = document.getElementById('avatar');
+        if (user.photo_url) {
+          avatar.innerHTML = '<img src="' + user.photo_url + '" alt="avatar" />';
+        } else {
+          avatar.textContent = (user.first_name || 'F').charAt(0).toUpperCase();
+        }
+      }
+      document.getElementById('openSiteBtn').addEventListener('click', function (e) {
+        e.preventDefault();
+        tg.openLink('${cfg.siteUrl}');
+      });
+    }
+  </script>
+</body>
+</html>`;
+}
+
 async function handleRequest(request, env) {
   const cfg = getConfig(env);
-
   const url = new URL(request.url);
+  cfg.workerUrl = url.origin;
+
+  if (request.method === 'GET' && url.pathname === '/app') {
+    return new Response(renderMiniAppHtml(cfg), {
+      status: 200,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+  }
+
   if (request.method === 'GET' && url.pathname === '/setup-commands') {
     if (!cfg.token) {
       return new Response('BOT_TOKEN is not configured', { status: 500 });
