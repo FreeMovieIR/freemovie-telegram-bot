@@ -36,6 +36,24 @@ const APPS = {
     requirements: 'اندروید 7.0 به بالا (اتصال به شبکه مشترک Wi-Fi)',
     releasesUrl: 'https://github.com/FreeMovieIR/freemovie-android-tv-remote/releases/latest',
   },
+  chrome: {
+    id: 'chrome',
+    title: 'افزونه مرورگر کروم (Chrome)',
+    icon: '🌐',
+    repo: 'FreeMovieIR/freemovie-extension-chrome',
+    description: 'جستجو و دسترسی سریع به فیلم و سریال‌های فیری‌مووی مستقیم از داخل مرورگر کروم و مرورگرهای کرومیوم.',
+    requirements: 'Google Chrome / Edge / Brave',
+    releasesUrl: 'https://github.com/FreeMovieIR/freemovie-extension-chrome/releases/latest',
+  },
+  firefox: {
+    id: 'firefox',
+    title: 'افزونه مرورگر فایرفاکس (Firefox)',
+    icon: '🦊',
+    repo: 'FreeMovieIR/freemovie-extension-firefox',
+    description: 'جستجو و دسترسی سریع به فیلم و سریال‌های فیری‌مووی مستقیم از داخل مرورگر فایرفاکس.',
+    requirements: 'Mozilla Firefox',
+    releasesUrl: 'https://github.com/FreeMovieIR/freemovie-extension-firefox/releases/latest',
+  },
 };
 
 const genreCache = {
@@ -268,7 +286,7 @@ async function fetchLatestAppRelease(app) {
     if (!response.ok) return fallback;
     const data = await response.json();
     const apkAsset = (data.assets || []).find(a =>
-      typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+      typeof a.name === 'string' && /\.(apk|xpi|crx|zip)$/i.test(a.name)
     );
     const sizeMb = apkAsset?.size ? (apkAsset.size / (1024 * 1024)).toFixed(1) : '';
     const publishedAt = data.published_at ? data.published_at.slice(0, 10) : '';
@@ -323,6 +341,10 @@ function getAppsMenuContent() {
     [{ text: '📱 دانلود اپلیکیشن اندروید', callback_data: 'app_android' }],
     [{ text: '📺 دانلود اپلیکیشن اندروید تی‌وی', callback_data: 'app_tv' }],
     [{ text: '🎮 دانلود اپلیکیشن ریموت کنترل', callback_data: 'app_remote' }],
+    [
+      { text: '🌐 افزونه کروم', callback_data: 'app_chrome' },
+      { text: '🦊 افزونه فایرفاکس', callback_data: 'app_firefox' },
+    ],
     [{ text: '🔙 بازگشت به منوی اصلی', callback_data: 'main_menu' }],
   ];
   return { text, buttons };
@@ -956,6 +978,20 @@ function renderMiniAppHtml(cfg) {
           <div class="app-info">
             <span class="app-icon">🎮</span>
             <div><div class="app-title">اپلیکیشن ریموت کنترل</div><div class="app-sub">کنترل تی‌وی با گوشی</div></div>
+          </div>
+          <span class="badge">دانلود</span>
+        </a>
+        <a class="app-row" href="${APPS.chrome.releasesUrl}" target="_blank">
+          <div class="app-info">
+            <span class="app-icon">🌐</span>
+            <div><div class="app-title">افزونه کروم</div><div class="app-sub">Chrome / Edge / Brave</div></div>
+          </div>
+          <span class="badge">دانلود</span>
+        </a>
+        <a class="app-row" href="${APPS.firefox.releasesUrl}" target="_blank">
+          <div class="app-info">
+            <span class="app-icon">🦊</span>
+            <div><div class="app-title">افزونه فایرفاکس</div><div class="app-sub">Mozilla Firefox</div></div>
           </div>
           <span class="badge">دانلود</span>
         </a>
