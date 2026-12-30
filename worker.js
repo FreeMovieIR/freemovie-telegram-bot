@@ -983,7 +983,15 @@ function renderMiniAppHtml(cfg) {
       }
       document.getElementById('openSiteBtn').addEventListener('click', function (e) {
         e.preventDefault();
-        tg.openLink('${cfg.siteUrl}');
+        const params = new URLSearchParams();
+        if (user) {
+          const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ') || 'کاربر تلگرام';
+          params.set('tg_name', fullName);
+          if (user.username) params.set('tg_username', user.username);
+          if (user.photo_url) params.set('tg_photo', user.photo_url);
+        }
+        const target = '${cfg.siteUrl}/' + (params.toString() ? '?' + params.toString() : '');
+        window.location.href = target;
       });
     }
   </script>
