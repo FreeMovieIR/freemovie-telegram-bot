@@ -346,6 +346,121 @@ function getHelpMenuContent(cfg) {
   return { text, buttons };
 }
 
+const DIRECT_API_BASE = 'https://winappserver.com/playstore/api/';
+const DIRECT_API_KEY = '1661e8b60126d9f9';
+
+function directApiUrl(endpoint, extra = '') {
+  return `${DIRECT_API_BASE}${endpoint}?api_secret_key=${DIRECT_API_KEY}&&version=4.5.0&&sp=1&&country=IR${extra ? `&&${extra}` : ''}`;
+}
+
+function normTitle(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractQualityLabel(rawLabel) {
+  const m = String(rawLabel || '').match(/(2160|1440|1080|720|480|360)\s*p/i);
+  return m ? `${m[1]}p` : '';
+}
+
+function safeHttpUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchDirectLinksForItem({ title, imdbId, year, isMovie }) {
+  if (!title) return [];
+  const bucket = isMovie ? 'movie' : 'tvseries';
+  try {
+    const searchRes = await fetch(directApiUrl('search', `q=${encodeURIComponent(title)}`));
+    if (!searchRes.ok) return [];
+    const searchData = await searchRes.json();
+    const list = Array.isArray(searchData?.[bucket]) ? searchData[bucket] : [];
+    if (list.length === 0) return [];
+
+    const wantTitle = normTitle(title);
+    const wantYear = String(year || '').slice(0, 4);
+    const wantImdb = String(imdbId || '').toLowerCase();
+
+    const ranked = [...list]
+      .sort((a, b) => {
+        const score = item => {
+          let s = 0;
+          const t = normTitle(item.title);
+          const y = String(item.release || '').slice(0, 4);
+          if (t && wantTitle && t === wantTitle) s += 10;
+          else if (t && wantTitle && t.includes(wantTitle)) s += 4;
+          if (wantYear && y === wantYear) s += 5;
+          return s;
+        };
+        return score(b) - score(a);
+      })
+      .slice(0, 3);
+
+    for (const candidate of ranked) {
+      if (!candidate?.videos_id) continue;
+      const detailRes = await fetch(
+        directApiUrl('get_single_details', `type=${bucket}&&id=${encodeURIComponent(candidate.videos_id)}`)
+      );
+      if (!detailRes.ok) continue;
+      const detail = await detailRes.json();
+      if (!detail || typeof detail !== 'object') continue;
+
+      const gotImdb = String(detail.imdbid || '').toLowerCase();
+      const gotYear = String(detail.release || '').slice(0, 4);
+      const imdbMatch = wantImdb && gotImdb && gotImdb === wantImdb;
+      const titleMatch = normTitle(detail.title) === wantTitle && (!wantYear || gotYear === wantYear);
+      if (!imdbMatch && !titleMatch) continue;
+
+      if (isMovie) {
+        const rawLinks = Array.isArray(detail.download_links) && detail.download_links.length
+          ? detail.download_links
+          : Array.isArray(detail.videos) ? detail.videos : [];
+        const links = [];
+        for (const entry of rawLinks) {
+          const url = safeHttpUrl(entry?.download_url || entry?.file_url);
+          if (!url) continue;
+          const q = extractQualityLabel(entry?.label);
+          links.push({
+            label: q ? `⚡ لینک مستقیم ${q}` : `⚡ لینک مستقیم ${links.length + 1}`,
+            url,
+          });
+          if (links.length >= 4) break;
+        }
+        return links;
+      }
+
+      const seasons = Array.isArray(detail.season) ? detail.season : [];
+      const links = [];
+      for (const s of seasons.slice(0, 2)) {
+        const episodes = Array.isArray(s?.episodes) ? s.episodes : [];
+        for (const ep of episodes.slice(0, 2)) {
+          const url = safeHttpUrl(ep?.file_url || ep?.download_url);
+          if (!url) continue;
+          const epTitle = ep?.episodes_name || `قسمت ${links.length + 1}`;
+          links.push({
+            label: `⚡ ${String(epTitle).replace(/moviejavan|مووی\s*جوان/gi, '').trim().slice(0, 28) || `لینک مستقیم ${links.length + 1}`}`,
+            url,
+          });
+          if (links.length >= 4) break;
+        }
+        if (links.length >= 4) break;
+      }
+      return links;
+    }
+  } catch (error) {
+    console.error('direct links fetch error:', error);
+  }
+  return [];
+}
+
 async function sendItemDetails(cfg, chatId, itemId, isMovie) {
   const details = await fetchDetails(itemId, isMovie, cfg.tmdbApiKey);
   const typeLabel = isMovie ? 'فیلم' : 'سریال';
@@ -431,6 +546,21 @@ async function sendItemDetails(cfg, chatId, itemId, isMovie) {
           }]
         : []),
     ]);
+  }
+
+  const rawTitleEn = (isMovie ? details.original_title : details.original_name) || '';
+  const directLinks = await fetchDirectLinksForItem({
+    title: rawTitleEn || (isMovie ? details.title : details.name),
+    imdbId,
+    year,
+    isMovie,
+  });
+
+  if (directLinks.length > 0) {
+    for (let i = 0; i < directLinks.length; i += 2) {
+      const row = directLinks.slice(i, i + 2).map(l => ({ text: l.label, url: l.url }));
+      buttons.unshift(row);
+    }
   }
 
   buttons.push([
