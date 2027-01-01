@@ -69,6 +69,101 @@ function escapeHtml(text = '') {
     .replace(/"/g, '&quot;');
 }
 
+function truncateText(text = '', maxLength = 220) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, Math.max(0, maxLength - 3)).trim()}...`;
+}
+
+function formatVoteCount(count) {
+  const n = Number(count || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function buildPosterUrl(path, size = 'w500') {
+  if (!path) return DEFAULT_POSTER;
+  return `https://image.tmdb.org/t/p/${size}${path}`;
+}
+
+function getItemMeta(item, isMovie) {
+  const rawTitleFa = (isMovie ? item.title : item.name) || (isMovie ? item.original_title : item.original_name) || 'نامشخص';
+  const rawTitleEn = (isMovie ? item.original_title : item.original_name) || rawTitleFa || 'Unknown';
+  const rawDate = isMovie ? item.release_date : item.first_air_date;
+  const year = rawDate ? String(rawDate).slice(0, 4) : 'نامشخص';
+  const rating = item.vote_average ? Number(item.vote_average).toFixed(1) : 'بدون امتیاز';
+  const voteCount = formatVoteCount(item.vote_count);
+  const overview = item.overview || 'بدون خلاصه داستان.';
+  const hasPoster = Boolean(item.poster_path);
+
+  return {
+    id: item.id,
+    isMovie,
+    typeKey: isMovie ? 'movie' : 'series',
+    icon: isMovie ? '🎬' : '📺',
+    typeLabel: isMovie ? 'فیلم' : 'سریال',
+    rawTitleFa,
+    rawTitleEn,
+    titleFa: escapeHtml(rawTitleFa),
+    titleEn: escapeHtml(rawTitleEn),
+    year,
+    rating,
+    voteCount,
+    overview,
+    hasPoster,
+    posterUrl: hasPoster ? buildPosterUrl(item.poster_path, 'w500') : DEFAULT_POSTER,
+    thumbUrl: hasPoster ? buildPosterUrl(item.poster_path, 'w200') : DEFAULT_POSTER,
+  };
+}
+
+function sortSearchResults(items, query = '') {
+  const want = normTitle(query);
+  return [...items].sort((a, b) => {
+    const score = item => {
+      let s = 0;
+      const t1 = normTitle(item.isMovie ? item.title : item.name);
+      const t2 = normTitle(item.isMovie ? item.original_title : item.original_name);
+      if (want && (t1 === want || t2 === want)) s += 1000;
+      else if (want && (t1.startsWith(want) || t2.startsWith(want))) s += 400;
+      else if (want && (t1.includes(want) || t2.includes(want))) s += 150;
+      if (item.poster_path) s += 80;
+      s += Math.min(Number(item.popularity || 0), 300);
+      s += Math.min(Number(item.vote_count || 0) / 100, 200);
+      return s;
+    };
+    return score(b) - score(a);
+  });
+}
+
+function buildCaptionWithLimit(lines, maxLen = 1000) {
+  const joined = lines.filter(Boolean).join('\n');
+  if (joined.length <= maxLen) return joined;
+  return `${joined.slice(0, maxLen - 3)}...`;
+}
+
+function buildTrailerUrl(videos) {
+  const list = Array.isArray(videos?.results) ? videos.results : [];
+  const trailer =
+    list.find(v => v.site === 'YouTube' && v.type === 'Trailer' && v.key) ||
+    list.find(v => v.site === 'YouTube' && v.type === 'Teaser' && v.key) ||
+    list.find(v => v.site === 'YouTube' && v.key);
+  return trailer ? `https://www.youtube.com/watch?v=${encodeURIComponent(trailer.key)}` : '';
+}
+
+function translateSeriesStatus(status) {
+  const map = {
+    'Returning Series': 'در حال پخش',
+    Ended: 'پایان‌یافته',
+    Canceled: 'لغوشده',
+    'In Production': 'در حال تولید',
+    Planned: 'برنامه‌ریزی‌شده',
+    Pilot: 'پایلوت',
+  };
+  return map[status] || '';
+}
+
 function getConfig(env) {
   const token = env.BOT_TOKEN;
   return {
@@ -115,8 +210,8 @@ async function sendMessage(cfg, chatId, text, buttons = null, extra = {}) {
   return telegramCall(cfg.telegramApi, 'sendMessage', payload);
 }
 
-async function editOrSendMessage(cfg, chatId, messageId, text, buttons = null) {
-  if (messageId) {
+async function editOrSendMessage(cfg, chatId, messageId, text, buttons = null, isPhotoMessage = false) {
+  if (messageId && !isPhotoMessage) {
     const payload = {
       chat_id: chatId,
       message_id: messageId,
@@ -134,20 +229,49 @@ async function editOrSendMessage(cfg, chatId, messageId, text, buttons = null) {
 }
 
 async function sendPhotoWithCaption(cfg, chatId, photoUrl, caption, buttons = null) {
+  const safeCaption = caption.length > 1020 ? `${caption.slice(0, 1017)}...` : caption;
   const payload = {
     chat_id: chatId,
-    photo: photoUrl,
-    caption,
+    photo: photoUrl || DEFAULT_POSTER,
+    caption: safeCaption,
     parse_mode: 'HTML',
   };
   if (buttons) {
     payload.reply_markup = { inline_keyboard: buttons };
   }
-  const res = await telegramCall(cfg.telegramApi, 'sendPhoto', payload);
+  let res = await telegramCall(cfg.telegramApi, 'sendPhoto', payload);
+  if (!res.ok && photoUrl && photoUrl !== DEFAULT_POSTER) {
+    res = await telegramCall(cfg.telegramApi, 'sendPhoto', {
+      ...payload,
+      photo: DEFAULT_POSTER,
+    });
+  }
   if (!res.ok) {
-    await sendMessage(cfg, chatId, caption, buttons);
+    await sendMessage(cfg, chatId, safeCaption, buttons);
   }
   return res;
+}
+
+async function editMessageMediaWithCaption(cfg, chatId, messageId, photoUrl, caption, buttons = null) {
+  const safeCaption = caption.length > 1020 ? `${caption.slice(0, 1017)}...` : caption;
+  if (messageId) {
+    const payload = {
+      chat_id: chatId,
+      message_id: messageId,
+      media: {
+        type: 'photo',
+        media: photoUrl || DEFAULT_POSTER,
+        caption: safeCaption,
+        parse_mode: 'HTML',
+      },
+    };
+    if (buttons) {
+      payload.reply_markup = { inline_keyboard: buttons };
+    }
+    const res = await telegramCall(cfg.telegramApi, 'editMessageMedia', payload);
+    if (res.ok) return res;
+  }
+  return sendPhotoWithCaption(cfg, chatId, photoUrl, safeCaption, buttons);
 }
 
 async function answerCallback(cfg, callbackQueryId, text = '', showAlert = false) {
@@ -170,7 +294,8 @@ async function registerBotCommands(cfg) {
   return telegramCall(cfg.telegramApi, 'setMyCommands', {
     commands: [
       { command: 'start', description: 'منوی اصلی ربات' },
-      { command: 'trending', description: 'فیلم‌ها و سریال‌های ترند امروز' },
+      { command: 'trending', description: 'ترندهای امروز با پوستر' },
+      { command: 'popular', description: 'محبوب‌ترین فیلم‌ها و سریال‌ها' },
       { command: 'apps', description: 'دانلود اپ اندروید، تی‌وی و ریموت' },
       { command: 'help', description: 'راهنمای استفاده از ربات' },
     ],
@@ -207,32 +332,28 @@ async function checkChannelMembership(cfg, userId) {
   }
 }
 
-async function isValidImageUrl(url) {
+async function ensureGenreCache(type, apiKey) {
+  if (genreCache[type]) return genreCache[type];
   try {
-    const response = await fetch(url, { method: 'HEAD' });
-    return response.ok && (response.headers.get('content-type') || '').startsWith('image/');
-  } catch {
-    return false;
+    const response = await fetch(
+      `https://api.themoviedb.org/3/genre/${type}/list?api_key=${apiKey}&language=${LANGUAGE}`
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    genreCache[type] = new Map((data.genres || []).map(g => [g.id, g.name]));
+    return genreCache[type];
+  } catch (error) {
+    console.error('fetchGenres error:', error);
+    return null;
   }
 }
 
 async function fetchGenres(genreIds, type, apiKey) {
   if (!Array.isArray(genreIds) || genreIds.length === 0) return 'نامشخص';
-  try {
-    if (!genreCache[type]) {
-      const response = await fetch(
-        `https://api.themoviedb.org/3/genre/${type}/list?api_key=${apiKey}&language=${LANGUAGE}`
-      );
-      if (!response.ok) return 'نامشخص';
-      const data = await response.json();
-      genreCache[type] = new Map((data.genres || []).map(g => [g.id, g.name]));
-    }
-    const names = genreIds.map(id => genreCache[type].get(id)).filter(Boolean);
-    return names.length > 0 ? names.join('، ') : 'نامشخص';
-  } catch (error) {
-    console.error('fetchGenres error:', error);
-    return 'نامشخص';
-  }
+  const map = await ensureGenreCache(type, apiKey);
+  if (!map) return 'نامشخص';
+  const names = genreIds.map(id => map.get(id)).filter(Boolean);
+  return names.length > 0 ? names.join('، ') : 'نامشخص';
 }
 
 async function searchTmdb(query, apiKey) {
@@ -243,9 +364,12 @@ async function searchTmdb(query, apiKey) {
     fetch(movieUrl).then(r => (r.ok ? r.json() : { results: [] })),
     fetch(tvUrl).then(r => (r.ok ? r.json() : { results: [] })),
   ]);
+  const movies = (movieRes.results || []).slice(0, 10).map(item => ({ ...item, isMovie: true }));
+  const tvSeries = (tvRes.results || []).slice(0, 10).map(item => ({ ...item, isMovie: false }));
   return {
-    movies: (movieRes.results || []).slice(0, 5),
-    tvSeries: (tvRes.results || []).slice(0, 5),
+    movies,
+    tvSeries,
+    combined: sortSearchResults([...movies, ...tvSeries], query),
   };
 }
 
@@ -256,12 +380,25 @@ async function fetchTrending(apiKey) {
   const data = await response.json();
   return (data.results || [])
     .filter(item => item.media_type === 'movie' || item.media_type === 'tv')
-    .slice(0, 8);
+    .slice(0, 10)
+    .map(item => ({ ...item, isMovie: item.media_type === 'movie' }));
+}
+
+async function fetchPopular(apiKey) {
+  const movieUrl = `https://api.themoviedb.org/3/movie/popular?api_key=${apiKey}&language=${LANGUAGE}&page=1`;
+  const tvUrl = `https://api.themoviedb.org/3/tv/popular?api_key=${apiKey}&language=${LANGUAGE}&page=1`;
+  const [movieRes, tvRes] = await Promise.all([
+    fetch(movieUrl).then(r => (r.ok ? r.json() : { results: [] })),
+    fetch(tvUrl).then(r => (r.ok ? r.json() : { results: [] })),
+  ]);
+  const movies = (movieRes.results || []).slice(0, 5).map(item => ({ ...item, isMovie: true }));
+  const tvSeries = (tvRes.results || []).slice(0, 5).map(item => ({ ...item, isMovie: false }));
+  return sortSearchResults([...movies, ...tvSeries]).slice(0, 10);
 }
 
 async function fetchDetails(itemId, isMovie, apiKey) {
   const endpoint = isMovie ? 'movie' : 'tv';
-  const url = `https://api.themoviedb.org/3/${endpoint}/${itemId}?api_key=${apiKey}&language=${LANGUAGE}&append_to_response=external_ids`;
+  const url = `https://api.themoviedb.org/3/${endpoint}/${itemId}?api_key=${apiKey}&language=${LANGUAGE}&append_to_response=external_ids,videos,credits`;
   const response = await fetch(url);
   if (!response.ok) return null;
   return response.json();
@@ -308,18 +445,22 @@ function getMainMenuContent(cfg) {
   const text =
     `🎬 <b>به ربات رسمی فیری مووی خوش اومدی!</b>\n\n` +
     `با این ربات می‌تونی:\n` +
-    `• اسم فیلم یا سریال رو همین‌جا بفرستی و سریع لینک دانلود بگیری\n` +
-    `• در هر چتی با <code>@${escapeHtml(cfg.botUsername)}</code> جستجوی اینلاین بزنی\n` +
-    `• آخرین نسخه اپلیکیشن‌های رسمی <b>اندروید</b>، <b>اندروید تی‌وی</b> و <b>ریموت</b> رو دانلود کنی\n\n` +
+    `• اسم فیلم یا سریال رو همین‌جا بفرستی و سریع <b>پوستر + لینک دانلود</b> بگیری\n` +
+    `• در هر چتی با <code>@${escapeHtml(cfg.botUsername)}</code> جستجوی اینلاین با <b>پوستر واقعی</b> بزنی\n` +
+    `• <b>ترندها</b> و <b>محبوب‌ترین‌ها</b> رو به صورت گالری پوستر مرور کنی\n` +
+    `• آخرین نسخه اپ‌های رسمی <b>اندروید</b>، <b>تی‌وی</b>، <b>ریموت</b> و افزونه‌ها رو دانلود کنی\n\n` +
     `یکی از گزینه‌های زیر رو انتخاب کن 👇`;
 
   const buttons = [
     [{ text: '✨ مینی اپ فیری مووی', web_app: { url: `${cfg.workerUrl}/app` } }],
     [
-      { text: '🎬 جستجوی فیلم و سریال', switch_inline_query_current_chat: '' },
-      { text: '🔥 ترندهای امروز', callback_data: 'trending_menu' },
+      { text: '🎬 جستجوی اینلاین با پوستر', switch_inline_query_current_chat: '' },
+      { text: '🔥 ترندهای امروز', callback_data: 'trend_0' },
     ],
-    [{ text: '📱 دانلود اپلیکیشن‌ها (اندروید / تی‌وی / ریموت)', callback_data: 'apps_menu' }],
+    [
+      { text: '⭐ محبوب‌ترین‌ها', callback_data: 'pop_0' },
+      { text: '📱 دانلود اپ‌ها', callback_data: 'apps_menu' },
+    ],
     [
       { text: '📢 کانال ما', url: cfg.channelUrl },
       { text: '🌐 وب‌سایت', url: cfg.siteUrl },
@@ -353,17 +494,23 @@ function getAppsMenuContent() {
 function getHelpMenuContent(cfg) {
   const text =
     `ℹ️ <b>راهنمای استفاده از ربات فیری مووی</b>\n\n` +
-    `<b>۱. جستجوی سریع در همین چت:</b>\n` +
+    `<b>۱. جستجوی سریع با پوستر در همین چت:</b>\n` +
     `کافیه اسم فیلم یا سریال (فارسی یا انگلیسی) رو بفرستی.\n\n` +
-    `<b>۲. جستجوی اینلاین در هر چتی:</b>\n` +
-    `<code>@${escapeHtml(cfg.botUsername)} The Matrix</code>\n\n` +
+    `<b>۲. جستجوی اینلاین با پوستر در هر چتی:</b>\n` +
+    `<code>@${escapeHtml(cfg.botUsername)} The Matrix</code>\n` +
+    `یا فقط <code>@${escapeHtml(cfg.botUsername)}</code> برای دیدن ترندهای امروز!\n\n` +
     `<b>۳. دستورات سریع:</b>\n` +
     `/start — منوی اصلی\n` +
-    `/apps — دانلود اپلیکیشن‌های اندروید، تی‌وی و ریموت\n` +
+    `/trending — گالری پوستر ترندهای امروز\n` +
+    `/popular — گالری پوستر محبوب‌ترین‌ها\n` +
+    `/apps — دانلود اپلیکیشن‌های اندروید، تی‌وی، ریموت و افزونه‌ها\n` +
     `/help — نمایش همین راهنما`;
 
   const buttons = [
-    [{ text: '📱 دانلود اپلیکیشن‌ها', callback_data: 'apps_menu' }],
+    [
+      { text: '🔥 ترندهای امروز', callback_data: 'trend_0' },
+      { text: '📱 دانلود اپ‌ها', callback_data: 'apps_menu' },
+    ],
     [{ text: '🔙 بازگشت به منوی اصلی', callback_data: 'main_menu' }],
   ];
   return { text, buttons };
@@ -493,57 +640,71 @@ async function sendItemDetails(cfg, chatId, itemId, isMovie) {
     return;
   }
 
-  let poster = details.poster_path ? `${BASE_IMAGE_URL}${details.poster_path}` : DEFAULT_POSTER;
-  const titleFa = escapeHtml((isMovie ? details.title : details.name) || 'نامشخص');
-  const titleEn = escapeHtml((isMovie ? details.original_title : details.original_name) || 'Unknown');
-  const rawDate = isMovie ? details.release_date : details.first_air_date;
-  const year = rawDate ? rawDate.slice(0, 4) : 'نامشخص';
-  const rawOverview = details.overview || 'بدون خلاصه';
-  const overview = escapeHtml(rawOverview.length > 260 ? `${rawOverview.slice(0, 260)}...` : rawOverview);
+  const meta = getItemMeta(details, isMovie);
   const genres = escapeHtml((details.genres || []).map(g => g.name).join('، ') || 'نامشخص');
-  const rating = details.vote_average ? Number(details.vote_average).toFixed(1) : 'بدون امتیاز';
   const imdbId = details.external_ids?.imdb_id || '';
+  const trailerUrl = buildTrailerUrl(details.videos);
+  const castNames = Array.isArray(details.credits?.cast)
+    ? details.credits.cast.slice(0, 3).map(c => c.name).filter(Boolean)
+    : [];
+  const directorNames = isMovie
+    ? (details.credits?.crew || []).filter(c => c.job === 'Director').slice(0, 2).map(c => c.name).filter(Boolean)
+    : (details.created_by || []).slice(0, 2).map(c => c.name).filter(Boolean);
+
+  const ratingLine = meta.voteCount
+    ? `⭐ امتیاز: <b>${meta.rating}/10</b> (${escapeHtml(meta.voteCount)} رأی)`
+    : `⭐ امتیاز: <b>${meta.rating}/10</b>`;
+
+  const captionLines = [
+    `${meta.icon} <b>${meta.titleFa} (${meta.year})</b>`,
+    meta.rawTitleEn !== meta.rawTitleFa ? `📝 ${meta.titleEn}` : '',
+    isMovie
+      ? `${ratingLine} | ⏳ ${details.runtime ? `${details.runtime} دقیقه` : 'نامشخص'}`
+      : `${ratingLine} | 📅 ${details.number_of_seasons || 0} فصل${details.number_of_episodes ? ` (${details.number_of_episodes} قسمت)` : ''}`,
+    !isMovie && translateSeriesStatus(details.status) ? `📡 وضعیت: <b>${translateSeriesStatus(details.status)}</b>` : '',
+    `🎭 ژانر: ${genres}`,
+    directorNames.length ? `${isMovie ? '🎬 کارگردان' : '✍️ سازنده'}: ${escapeHtml(directorNames.join('، '))}` : '',
+    castNames.length ? `👥 بازیگران: ${escapeHtml(castNames.join('، '))}` : '',
+    '',
+    `📖 ${escapeHtml(truncateText(meta.overview, 260))}`,
+    '',
+    `🤖 @${escapeHtml(cfg.botUsername)}`,
+  ];
+
+  const caption = buildCaptionWithLimit(captionLines, 1000);
   const buttons = [];
 
-  let caption;
   if (isMovie) {
-    const runtime = details.runtime ? `${details.runtime} دقیقه` : 'نامشخص';
     const imdbShort = imdbId ? imdbId.replace('tt', '') : '';
-
-    caption =
-      `🎬 <b>${titleFa} (${year})</b>\n` +
-      `📝 ${titleEn}\n` +
-      `⭐ امتیاز: <b>${rating}/10</b> | ⏳ ${runtime}\n` +
-      `🎭 ژانر: ${genres}\n\n` +
-      `📖 ${overview}`;
 
     if (imdbShort) {
       buttons.push([
-        { text: '📥 لینک اصلی', url: `https://berlin.saymyname.website/Movies/${year}/${imdbShort}/` },
-        { text: '📥 لینک کمکی ۱', url: `https://tokyo.saymyname.website/Movies/${year}/${imdbShort}/` },
+        { text: '📥 لینک اصلی', url: `https://berlin.saymyname.website/Movies/${meta.year}/${imdbShort}/` },
+        { text: '📥 لینک کمکی ۱', url: `https://tokyo.saymyname.website/Movies/${meta.year}/${imdbShort}/` },
       ]);
       buttons.push([
-        { text: '📥 لینک کمکی ۲', url: `https://nairobi.saymyname.website/Movies/${year}/${imdbShort}/` },
-        { text: '💬 زیرنویس فارسی', url: `http://subtitlestar.com/go-to.php?imdb-id=${imdbId}&movie-name=${encodeURIComponent(titleEn)}` },
+        { text: '📥 لینک کمکی ۲', url: `https://nairobi.saymyname.website/Movies/${meta.year}/${imdbShort}/` },
+        { text: '💬 زیرنویس فارسی', url: `http://subtitlestar.com/go-to.php?imdb-id=${imdbId}&movie-name=${encodeURIComponent(meta.rawTitleEn)}` },
       ]);
     }
-    buttons.push([
-      { text: '🌐 مشاهده در سایت', url: `${cfg.siteUrl}/movie/index.html?id=${itemId}` },
-      ...(imdbId
-        ? [{
-            text: '⚠️ گزارش خرابی',
-            url: `https://github.com/FreeMovieIR/freemovieir.github.io/issues/new?title=${encodeURIComponent(`گزارش لینک خراب: ${titleEn} (${year})`)}&body=${encodeURIComponent(`عنوان: ${titleEn}\nسال: ${year}\nIMDb: ${imdbId}\nTMDb: ${itemId}`)}`,
-          }]
-        : []),
-    ]);
+    const siteRow = [{ text: '🌐 مشاهده در سایت', url: `${cfg.siteUrl}/movie/index.html?id=${itemId}` }];
+    if (trailerUrl) {
+      siteRow.push({ text: '🎞 تریلر', url: trailerUrl });
+    } else if (imdbId) {
+      siteRow.push({
+        text: '⚠️ گزارش خرابی',
+        url: `https://github.com/FreeMovieIR/freemovieir.github.io/issues/new?title=${encodeURIComponent(`گزارش لینک خراب: ${meta.rawTitleEn} (${meta.year})`)}&body=${encodeURIComponent(`عنوان: ${meta.rawTitleEn}\nسال: ${meta.year}\nIMDb: ${imdbId}\nTMDb: ${itemId}`)}`,
+      });
+    }
+    buttons.push(siteRow);
+    if (trailerUrl && imdbId) {
+      buttons.push([{
+        text: '⚠️ گزارش خرابی',
+        url: `https://github.com/FreeMovieIR/freemovieir.github.io/issues/new?title=${encodeURIComponent(`گزارش لینک خراب: ${meta.rawTitleEn} (${meta.year})`)}&body=${encodeURIComponent(`عنوان: ${meta.rawTitleEn}\nسال: ${meta.year}\nIMDb: ${imdbId}\nTMDb: ${itemId}`)}`,
+      }]);
+    }
   } else {
     const seasons = details.number_of_seasons || 0;
-    caption =
-      `📺 <b>${titleFa} (${year})</b>\n` +
-      `📝 ${titleEn}\n` +
-      `⭐ امتیاز: <b>${rating}/10</b> | 📅 ${seasons} فصل\n` +
-      `🎭 ژانر: ${genres}\n\n` +
-      `📖 ${overview}`;
 
     if (imdbId && seasons > 0) {
       for (let season = 1; season <= Math.min(seasons, 2); season++) {
@@ -557,25 +718,31 @@ async function sendItemDetails(cfg, chatId, itemId, isMovie) {
         ]);
       }
       buttons.push([
-        { text: '💬 زیرنویس فارسی', url: `http://subtitlestar.com/go-to.php?imdb-id=${imdbId}&movie-name=${encodeURIComponent(titleEn)}` },
+        { text: '💬 زیرنویس فارسی', url: `http://subtitlestar.com/go-to.php?imdb-id=${imdbId}&movie-name=${encodeURIComponent(meta.rawTitleEn)}` },
       ]);
     }
-    buttons.push([
-      { text: '🌐 مشاهده در سایت', url: `${cfg.siteUrl}/series/index.html?id=${itemId}` },
-      ...(imdbId
-        ? [{
-            text: '⚠️ گزارش خرابی',
-            url: `https://github.com/FreeMovieIR/freemovieir.github.io/issues/new?title=${encodeURIComponent(`گزارش لینک خراب سریال: ${titleEn}`)}&body=${encodeURIComponent(`سریال: ${titleEn}\nIMDb: ${imdbId}\nTMDb: ${itemId}`)}`,
-          }]
-        : []),
-    ]);
+    const siteRow = [{ text: '🌐 مشاهده در سایت', url: `${cfg.siteUrl}/series/index.html?id=${itemId}` }];
+    if (trailerUrl) {
+      siteRow.push({ text: '🎞 تریلر', url: trailerUrl });
+    } else if (imdbId) {
+      siteRow.push({
+        text: '⚠️ گزارش خرابی',
+        url: `https://github.com/FreeMovieIR/freemovieir.github.io/issues/new?title=${encodeURIComponent(`گزارش لینک خراب سریال: ${meta.rawTitleEn}`)}&body=${encodeURIComponent(`سریال: ${meta.rawTitleEn}\nIMDb: ${imdbId}\nTMDb: ${itemId}`)}`,
+      });
+    }
+    buttons.push(siteRow);
+    if (trailerUrl && imdbId) {
+      buttons.push([{
+        text: '⚠️ گزارش خرابی',
+        url: `https://github.com/FreeMovieIR/freemovieir.github.io/issues/new?title=${encodeURIComponent(`گزارش لینک خراب سریال: ${meta.rawTitleEn}`)}&body=${encodeURIComponent(`سریال: ${meta.rawTitleEn}\nIMDb: ${imdbId}\nTMDb: ${itemId}`)}`,
+      }]);
+    }
   }
 
-  const rawTitleEn = (isMovie ? details.original_title : details.original_name) || '';
   const directLinks = await fetchDirectLinksForItem({
-    title: rawTitleEn || (isMovie ? details.title : details.name),
+    title: meta.rawTitleEn || meta.rawTitleFa,
     imdbId,
-    year,
+    year: meta.year,
     isMovie,
   });
 
@@ -590,192 +757,237 @@ async function sendItemDetails(cfg, chatId, itemId, isMovie) {
     {
       text: '📤 اشتراک‌گذاری',
       url: `https://t.me/share/url?url=${encodeURIComponent(
-        `https://t.me/${cfg.botUsername}?start=${isMovie ? 'movie' : 'series'}_${itemId}`
-      )}&text=${encodeURIComponent(`${titleFa} (${year})`)}`,
+        `https://t.me/${cfg.botUsername}?start=${meta.typeKey}_${itemId}`
+      )}&text=${encodeURIComponent(`${meta.icon} ${meta.rawTitleFa} (${meta.year}) — امتیاز ${meta.rating}/10`)}`,
     },
     { text: '📱 دانلود اپ‌ها', callback_data: 'apps_menu' },
   ]);
-  buttons.push([{ text: '🏠 منوی اصلی', callback_data: 'main_menu' }]);
-
-  if (!(await isValidImageUrl(poster))) {
-    poster = DEFAULT_POSTER;
-  }
+  buttons.push([
+    { text: '🔥 ترندها', callback_data: 'trend_0' },
+    { text: '🏠 منوی اصلی', callback_data: 'main_menu' },
+  ]);
 
   await sendChatAction(cfg, chatId, 'upload_photo');
-  await sendPhotoWithCaption(cfg, chatId, poster, caption, buttons);
+  await sendPhotoWithCaption(cfg, chatId, meta.posterUrl, caption, buttons);
+}
+
+async function buildInlineResult(cfg, item, isMovie) {
+  const meta = getItemMeta(item, isMovie);
+  const genreType = isMovie ? 'movie' : 'tv';
+  const genres = await fetchGenres(item.genre_ids, genreType, cfg.tmdbApiKey);
+  const ratingText = meta.voteCount ? `${meta.rating}/10 (${meta.voteCount})` : `${meta.rating}/10`;
+  const deepLink = `https://t.me/${cfg.botUsername}?start=${meta.typeKey}_${meta.id}`;
+  const siteLink = `${cfg.siteUrl}/${isMovie ? 'movie' : 'series'}/index.html?id=${meta.id}`;
+
+  const caption = buildCaptionWithLimit([
+    `${meta.icon} <b>${meta.titleFa} (${meta.year})</b>`,
+    meta.rawTitleEn !== meta.rawTitleFa ? `📝 ${meta.titleEn}` : '',
+    `⭐ <b>${escapeHtml(ratingText)}</b> | 🎭 ${escapeHtml(genres)}`,
+    '',
+    `📖 ${escapeHtml(truncateText(meta.overview, 220))}`,
+    '',
+    `🤖 @${escapeHtml(cfg.botUsername)}`,
+  ], 1000);
+
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: '📥 دانلود و جزئیات کامل', url: deepLink },
+        { text: '📽️ تماشا در سایت', url: siteLink },
+      ],
+      [
+        { text: '🔎 جستجوی جدید', switch_inline_query_current_chat: '' },
+      ],
+    ],
+  };
+
+  if (meta.hasPoster) {
+    return {
+      type: 'photo',
+      id: `${meta.typeKey}_${meta.id}`,
+      photo_url: meta.posterUrl,
+      thumbnail_url: meta.thumbUrl,
+      photo_width: 500,
+      photo_height: 750,
+      title: `${meta.icon} ${meta.rawTitleFa} (${meta.year})`,
+      description: `${meta.rawTitleEn} | ⭐ ${meta.rating}/10 | ${genres}`,
+      caption,
+      parse_mode: 'HTML',
+      reply_markup: replyMarkup,
+    };
+  }
+
+  return {
+    type: 'article',
+    id: `${meta.typeKey}_${meta.id}`,
+    title: `${meta.icon} ${meta.rawTitleFa} (${meta.year})`,
+    description: `${meta.rawTitleEn} | ⭐ ${meta.rating}/10 | ${genres}`,
+    thumbnail_url: DEFAULT_POSTER,
+    input_message_content: {
+      message_text: caption,
+      parse_mode: 'HTML',
+      link_preview_options: {
+        is_disabled: false,
+        url: DEFAULT_POSTER,
+        prefer_large_media: true,
+        show_above_text: true,
+      },
+    },
+    reply_markup: replyMarkup,
+  };
 }
 
 async function handleInlineQuery(cfg, inlineQuery) {
   const query = (inlineQuery.query || '').trim();
   const inlineQueryId = inlineQuery.id;
 
-  if (!query) {
-    await answerInlineQuery(cfg, inlineQueryId, []);
-    return;
-  }
-
-  let movies = [];
-  let tvSeries = [];
+  let items = [];
   try {
-    ({ movies, tvSeries } = await searchTmdb(query, cfg.tmdbApiKey));
+    if (!query) {
+      const [trending] = await Promise.all([
+        fetchTrending(cfg.tmdbApiKey),
+        ensureGenreCache('movie', cfg.tmdbApiKey),
+        ensureGenreCache('tv', cfg.tmdbApiKey),
+      ]);
+      items = trending.slice(0, 12);
+    } else {
+      const [searchRes] = await Promise.all([
+        searchTmdb(query, cfg.tmdbApiKey),
+        ensureGenreCache('movie', cfg.tmdbApiKey),
+        ensureGenreCache('tv', cfg.tmdbApiKey),
+      ]);
+      items = searchRes.combined.slice(0, 12);
+    }
   } catch (error) {
     console.error('Inline search error:', error);
     await answerInlineQuery(cfg, inlineQueryId, []);
     return;
   }
 
-  const results = [];
-
-  for (const movie of movies) {
-    const titleFa = movie.title || 'نامشخص';
-    const titleEn = movie.original_title || 'Unknown';
-    const year = movie.release_date ? movie.release_date.slice(0, 4) : 'نامشخص';
-    const thumb = movie.poster_path ? `${BASE_THUMB_URL}${movie.poster_path}` : DEFAULT_POSTER;
-    const overview = movie.overview || 'بدون خلاصه';
-    const rating = movie.vote_average ? movie.vote_average.toFixed(1) : 'نامشخص';
-    const genres = await fetchGenres(movie.genre_ids, 'movie', cfg.tmdbApiKey);
-
-    results.push({
-      type: 'article',
-      id: `movie_${movie.id}`,
-      title: `🎥 ${titleFa} (${year})`,
-      description: `${titleEn} | ⭐ ${rating}/10 | ${genres}`,
-      thumb_url: thumb,
-      input_message_content: {
-        message_text:
-          `🎥 <b>${escapeHtml(titleFa)} (${year})</b>\n` +
-          `📝 ${escapeHtml(titleEn)}\n` +
-          `⭐ ${rating}/10 | 🎭 ${escapeHtml(genres)}\n` +
-          `📖 ${escapeHtml(overview.slice(0, 200))}${overview.length > 200 ? '...' : ''}`,
-        parse_mode: 'HTML',
-      },
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: 'ℹ️ جزئیات و دانلود', callback_data: `details_${movie.id}` }],
-          [{ text: '📽️ تماشا', url: `${cfg.siteUrl}/movie/index.html?id=${movie.id}` }],
-        ],
-      },
-    });
-  }
-
-  for (const tv of tvSeries) {
-    const titleFa = tv.name || 'نامشخص';
-    const titleEn = tv.original_name || 'Unknown';
-    const year = tv.first_air_date ? tv.first_air_date.slice(0, 4) : 'نامشخص';
-    const thumb = tv.poster_path ? `${BASE_THUMB_URL}${tv.poster_path}` : DEFAULT_POSTER;
-    const overview = tv.overview || 'بدون خلاصه';
-    const rating = tv.vote_average ? tv.vote_average.toFixed(1) : 'نامشخص';
-    const genres = await fetchGenres(tv.genre_ids, 'tv', cfg.tmdbApiKey);
-
-    results.push({
-      type: 'article',
-      id: `series_${tv.id}`,
-      title: `📺 ${titleFa} (${year})`,
-      description: `${titleEn} | ⭐ ${rating}/10 | ${genres}`,
-      thumb_url: thumb,
-      input_message_content: {
-        message_text:
-          `📺 <b>${escapeHtml(titleFa)} (${year})</b>\n` +
-          `📝 ${escapeHtml(titleEn)}\n` +
-          `⭐ ${rating}/10 | 🎭 ${escapeHtml(genres)}\n` +
-          `📖 ${escapeHtml(overview.slice(0, 200))}${overview.length > 200 ? '...' : ''}`,
-        parse_mode: 'HTML',
-      },
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: 'ℹ️ جزئیات و دانلود', callback_data: `seriesdetails_${tv.id}` }],
-          [{ text: '📽️ تماشا', url: `${cfg.siteUrl}/series/index.html?id=${tv.id}` }],
-        ],
-      },
-    });
-  }
-
-  await answerInlineQuery(cfg, inlineQueryId, results);
+  const results = await Promise.all(items.map(item => buildInlineResult(cfg, item, item.isMovie)));
+  await answerInlineQuery(cfg, inlineQueryId, results, {
+    cache_time: query ? 300 : 120,
+  });
 }
 
-async function handleTrendingMenu(cfg, chatId, messageId) {
-  await sendChatAction(cfg, chatId, 'typing');
-  const items = await fetchTrending(cfg.tmdbApiKey);
+async function handleGalleryMenu(cfg, chatId, messageId, source = 'trending', index = 0) {
+  const isTrending = source === 'trending';
+  const prefix = isTrending ? 'trend' : 'pop';
+  const heading = isTrending ? '🔥 ترندهای امروز' : '⭐ محبوب‌ترین‌ها';
+
+  await sendChatAction(cfg, chatId, 'upload_photo');
+  const items = isTrending
+    ? await fetchTrending(cfg.tmdbApiKey)
+    : await fetchPopular(cfg.tmdbApiKey);
+
   if (items.length === 0) {
-    await editOrSendMessage(cfg, chatId, messageId, '❌ دریافت لیست ترندها ممکن نشد. دوباره تلاش کن.', [
-      [{ text: '🏠 منوی اصلی', callback_data: 'main_menu' }],
-    ]);
+    await editOrSendMessage(
+      cfg,
+      chatId,
+      messageId,
+      `❌ دریافت لیست ${isTrending ? 'ترندها' : 'محبوب‌ترین‌ها'} ممکن نشد. دوباره تلاش کن.`,
+      [[{ text: '🏠 منوی اصلی', callback_data: 'main_menu' }]]
+    );
     return;
   }
 
-  const buttons = items.map(item => {
-    const isMovie = item.media_type === 'movie';
-    const title = (isMovie ? item.title : item.name) || (isMovie ? item.original_title : item.original_name) || 'نامشخص';
-    const rating = item.vote_average ? ` ⭐${Number(item.vote_average).toFixed(1)}` : '';
-    return [
-      {
-        text: `${isMovie ? '🎬' : '📺'} ${title}${rating}`,
-        callback_data: `${isMovie ? 'details' : 'seriesdetails'}_${item.id}`,
-      },
-    ];
-  });
-  buttons.push([{ text: '🔙 بازگشت به منوی اصلی', callback_data: 'main_menu' }]);
+  const total = items.length;
+  const safeIndex = ((Number(index) || 0) % total + total) % total;
+  const current = items[safeIndex];
+  const meta = getItemMeta(current, current.isMovie);
+  const genres = await fetchGenres(current.genre_ids, current.isMovie ? 'movie' : 'tv', cfg.tmdbApiKey);
+  const ratingText = meta.voteCount ? `${meta.rating}/10 (${meta.voteCount} رأی)` : `${meta.rating}/10`;
 
-  await editOrSendMessage(
-    cfg,
-    chatId,
-    messageId,
-    '🔥 <b>فیلم‌ها و سریال‌های ترند امروز</b>\nروی هر مورد بزن تا پوستر، امتیاز و لینک دانلودش بیاد 👇',
-    buttons
-  );
+  const caption = buildCaptionWithLimit([
+    `${heading}  •  <b>${safeIndex + 1} از ${total}</b>`,
+    '',
+    `${meta.icon} <b>${meta.titleFa} (${meta.year})</b>`,
+    meta.rawTitleEn !== meta.rawTitleFa ? `📝 ${meta.titleEn}` : '',
+    `⭐ <b>${escapeHtml(ratingText)}</b> | 🎭 ${escapeHtml(genres)}`,
+    '',
+    `📖 ${escapeHtml(truncateText(meta.overview, 220))}`,
+  ], 1000);
+
+  const prevIndex = (safeIndex - 1 + total) % total;
+  const nextIndex = (safeIndex + 1) % total;
+
+  const buttons = [
+    [
+      { text: '📥 دانلود و جزئیات کامل', callback_data: `${meta.isMovie ? 'details' : 'seriesdetails'}_${meta.id}` },
+    ],
+    [
+      { text: '⬅️ قبلی', callback_data: `${prefix}_${prevIndex}` },
+      { text: `${safeIndex + 1} / ${total}`, callback_data: `${prefix}_${safeIndex}` },
+      { text: 'بعدی ➡️', callback_data: `${prefix}_${nextIndex}` },
+    ],
+    [
+      { text: isTrending ? '⭐ محبوب‌ترین‌ها' : '🔥 ترندهای امروز', callback_data: isTrending ? 'pop_0' : 'trend_0' },
+      { text: '📽️ سایت', url: `${cfg.siteUrl}/${meta.isMovie ? 'movie' : 'series'}/index.html?id=${meta.id}` },
+    ],
+    [
+      { text: '🏠 منوی اصلی', callback_data: 'main_menu' },
+    ],
+  ];
+
+  await editMessageMediaWithCaption(cfg, chatId, messageId, meta.posterUrl, caption, buttons);
 }
 
 async function handleTextSearch(cfg, chatId, query) {
   await sendChatAction(cfg, chatId, 'typing');
-  let movies = [];
-  let tvSeries = [];
+  let combined = [];
   try {
-    ({ movies, tvSeries } = await searchTmdb(query, cfg.tmdbApiKey));
+    ({ combined } = await searchTmdb(query, cfg.tmdbApiKey));
   } catch (error) {
     console.error('Direct search error:', error);
     await sendMessage(cfg, chatId, '❌ خطا در ارتباط با سرور جستجو. لطفاً دوباره تلاش کن.');
     return;
   }
 
-  const buttons = [];
-  for (const movie of movies.slice(0, 4)) {
-    const year = movie.release_date ? movie.release_date.slice(0, 4) : '';
-    const title = movie.title || movie.original_title || 'فیلم';
-    buttons.push([
-      {
-        text: `🎬 ${title}${year ? ` (${year})` : ''}`,
-        callback_data: `details_${movie.id}`,
-      },
-    ]);
-  }
-  for (const tv of tvSeries.slice(0, 4)) {
-    const year = tv.first_air_date ? tv.first_air_date.slice(0, 4) : '';
-    const title = tv.name || tv.original_name || 'سریال';
-    buttons.push([
-      {
-        text: `📺 ${title}${year ? ` (${year})` : ''}`,
-        callback_data: `seriesdetails_${tv.id}`,
-      },
-    ]);
-  }
-
-  if (buttons.length === 0) {
+  if (combined.length === 0) {
     await sendMessage(
       cfg,
       chatId,
       `🔍 نتیجه‌ای برای <b>${escapeHtml(query)}</b> پیدا نشد.\nاسم انگلیسی یا فارسی دقیق‌تر رو امتحان کن.`,
-      [[{ text: '📱 دانلود اپلیکیشن‌ها', callback_data: 'apps_menu' }]]
+      [
+        [
+          { text: '🔥 ترندهای امروز', callback_data: 'trend_0' },
+          { text: '📱 دانلود اپ‌ها', callback_data: 'apps_menu' },
+        ],
+      ]
     );
     return;
   }
 
-  buttons.push([{ text: '🏠 منوی اصلی', callback_data: 'main_menu' }]);
-  await sendMessage(
-    cfg,
-    chatId,
-    `🔎 نتایج جستجو برای <b>${escapeHtml(query)}</b>:\nبرای دریافت اطلاعات و لینک دانلود روی هر مورد بزن 👇`,
-    buttons
-  );
+  const results = combined.slice(0, 10);
+  const lines = [
+    `🔎 نتایج جستجو برای «<b>${escapeHtml(query)}</b>» (${results.length} مورد):`,
+    'کدوم رو می‌خوای؟ از لیست زیر انتخاب کن تا پوستر، اطلاعات و لینک دانلودش برات ارسال بشه 👇',
+    '',
+  ];
+  const buttons = [];
+
+  results.forEach((item, idx) => {
+    const m = getItemMeta(item, item.isMovie);
+    const shortTitle = truncateText(m.rawTitleFa, 30);
+    const yearPart = m.year !== 'نامشخص' ? ` (${m.year})` : '';
+    const ratingPart = item.vote_average ? ` ⭐${m.rating}` : '';
+    const enPart = m.rawTitleEn !== m.rawTitleFa ? ` — ${escapeHtml(truncateText(m.rawTitleEn, 28))}` : '';
+
+    lines.push(`${idx + 1}. ${m.icon} <b>${m.titleFa}${yearPart}</b>${enPart}${ratingPart}`);
+    buttons.push([
+      {
+        text: `${idx + 1}. ${m.icon} ${shortTitle}${yearPart}${ratingPart}`,
+        callback_data: `${m.isMovie ? 'details' : 'seriesdetails'}_${m.id}`,
+      },
+    ]);
+  });
+
+  buttons.push([
+    { text: '🖼 نمایش با پوستر (اینلاین)', switch_inline_query_current_chat: query },
+    { text: '🏠 منوی اصلی', callback_data: 'main_menu' },
+  ]);
+
+  await sendMessage(cfg, chatId, lines.join('\n'), buttons);
 }
 
 async function handleAppDetail(cfg, chatId, messageId, appKey) {
@@ -811,6 +1023,7 @@ async function handleCallbackQuery(cfg, callbackQuery) {
   const data = callbackQuery.data || '';
   const chatId = callbackQuery.message?.chat?.id || callbackQuery.from?.id;
   const messageId = callbackQuery.message?.message_id;
+  const isPhotoMessage = Boolean(callbackQuery.message?.photo);
 
   if (data === 'check_membership') {
     const isMember = await checkChannelMembership(cfg, callbackQuery.from.id);
@@ -820,41 +1033,49 @@ async function handleCallbackQuery(cfg, callbackQuery) {
     }
     await answerCallback(cfg, callbackQuery.id, 'عضویت تأیید شد ✅');
     const menu = getMainMenuContent(cfg);
-    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons);
+    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons, isPhotoMessage);
     return;
   }
 
   if (data === 'main_menu') {
     await answerCallback(cfg, callbackQuery.id);
     const menu = getMainMenuContent(cfg);
-    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons);
+    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons, isPhotoMessage);
     return;
   }
 
   if (data === 'apps_menu') {
     await answerCallback(cfg, callbackQuery.id);
     const menu = getAppsMenuContent();
-    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons);
+    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons, isPhotoMessage);
     return;
   }
 
   if (data === 'help_menu') {
     await answerCallback(cfg, callbackQuery.id);
     const menu = getHelpMenuContent(cfg);
-    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons);
+    await editOrSendMessage(cfg, chatId, messageId, menu.text, menu.buttons, isPhotoMessage);
     return;
   }
 
-  if (data === 'trending_menu') {
-    await answerCallback(cfg, callbackQuery.id, 'در حال دریافت ترندها...');
-    await handleTrendingMenu(cfg, chatId, messageId);
+  if (data === 'trending_menu' || data.startsWith('trend_')) {
+    const idx = data.startsWith('trend_') ? Number(data.replace('trend_', '')) : 0;
+    await answerCallback(cfg, callbackQuery.id, 'در حال نمایش ترندها...');
+    await handleGalleryMenu(cfg, chatId, isPhotoMessage ? messageId : null, 'trending', idx);
+    return;
+  }
+
+  if (data === 'popular_menu' || data.startsWith('pop_')) {
+    const idx = data.startsWith('pop_') ? Number(data.replace('pop_', '')) : 0;
+    await answerCallback(cfg, callbackQuery.id, 'در حال نمایش محبوب‌ترین‌ها...');
+    await handleGalleryMenu(cfg, chatId, isPhotoMessage ? messageId : null, 'popular', idx);
     return;
   }
 
   if (data.startsWith('app_')) {
     await answerCallback(cfg, callbackQuery.id, 'در حال دریافت آخرین نسخه...');
     const appKey = data.replace('app_', '');
-    await handleAppDetail(cfg, chatId, messageId, appKey);
+    await handleAppDetail(cfg, chatId, isPhotoMessage ? null : messageId, appKey);
     return;
   }
 
@@ -1152,12 +1373,6 @@ async function handleRequest(request, env) {
     }
 
     if (update.chosen_inline_result) {
-      const resultId = update.chosen_inline_result.result_id || '';
-      const isMovie = resultId.startsWith('movie_');
-      const itemId = resultId.replace(/^movie_|^series_/, '');
-      if (chatId && itemId) {
-        await sendItemDetails(cfg, chatId, itemId, isMovie);
-      }
       return new Response('OK', { status: 200 });
     }
 
@@ -1185,7 +1400,9 @@ async function handleRequest(request, env) {
         const menu = getAppsMenuContent();
         await sendMessage(cfg, chatId, menu.text, menu.buttons);
       } else if (command === '/trending') {
-        await handleTrendingMenu(cfg, chatId, null);
+        await handleGalleryMenu(cfg, chatId, null, 'trending', 0);
+      } else if (command === '/popular') {
+        await handleGalleryMenu(cfg, chatId, null, 'popular', 0);
       } else if (command === '/help') {
         const menu = getHelpMenuContent(cfg);
         await sendMessage(cfg, chatId, menu.text, menu.buttons);
